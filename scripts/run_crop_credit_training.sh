@@ -3,8 +3,9 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: run_crop_credit_training.sh {A|B|C|D} [options]
+Usage: run_crop_credit_training.sh {A|B|C|D|base-grpo|qwen25vl-grpo} [options]
 Keep the latest complete checkpoint in experiment/<assignment>/seed<seed>-<nodes>x<gpus>/checkpoints.
+  qwen25vl-grpo      Run GRPO directly from Qwen2.5-VL-7B-Instruct
   --steps N          Training updates (default 60)
   --seed N           Data, rollout, probe and permutation seed (default 42)
   --gpus N           GPUs per node (default 8)
@@ -17,8 +18,12 @@ Keep the latest complete checkpoint in experiment/<assignment>/seed<seed>-<nodes
   --train-file PATH  Training JSON (default dataset/train/train.json)
   --val-file PATH    Validation JSON (default dataset/dev/dev.json)
   --image-root PATH  Base directory for relative image paths
-  --model-path PATH  Local copy of the official Mini-o3/Mini-o3-7B-SFT checkpoint
+  --model-path PATH  Local model checkpoint (default depends on the assignment)
   --epsilon N        Crop-credit reward threshold (default 0.06)
+  --crop-probes N    Same-size random crop controls per action (default 3)
+                     Nondefault values use a separate k-<N> checkpoint directory
+  --beta N           Local crop loss weight for B, C and D (default 1)
+                     Explicit weights default to checkpoint root experiment/beta-<N>
   --calibration PATH Read the threshold from an existing calibration JSON
   --round-reward-means PATH  Frozen training means JSON (required for D)
   --output PATH      Log directory (default a fresh directory in logs/crop-credit/training)
@@ -36,10 +41,12 @@ if [[ ${1:-} == --help || ${1:-} == -h ]]; then
     exit 0
 fi
 assignment="${1:-}"
+grpo=false
 case "$assignment" in
     A) beta=0 ;;
     B|C|D) beta=1 ;;
-    *) usage >&2; fail 'Choose assignment A, B, C, or D.' ;;
+    base-grpo|qwen25vl-grpo) grpo=true ;;
+    *) usage >&2; fail "Unknown assignment: $assignment" ;;
 esac
 shift
 
@@ -50,7 +57,12 @@ train_file="$project_root/dataset/train/train.json"
 val_file="$project_root/dataset/dev/dev.json"
 image_root="$project_root"
 model_path="$project_root/.cache/minio3/repro/models/Mini-o3-7B-SFT"
+if [[ "$assignment" == qwen25vl-grpo ]]; then
+    model_path="$project_root/.cache/minio3/paper/models/Qwen2.5-VL-7B-Instruct"
+fi
 epsilon=""
+probe_override=""
+beta_override=""
 calibration=""
 round_reward_means=""
 checkpoint_root=""
@@ -88,6 +100,15 @@ while (( $# )); do
                 fail 'Epsilon must be a decimal number between 0 and 1.'
             epsilon="$2"
             ;;
+        --crop-probes)
+            [[ "$2" =~ ^[1-9][0-9]*$ ]] || fail 'Crop probe count must be a positive integer.'
+            probe_override="$2"
+            ;;
+        --beta)
+            [[ "$2" =~ ^((0|[1-9][0-9]*)([.][0-9]+)?|[.][0-9]+)$ ]] ||
+                fail 'Beta must be a nonnegative decimal number.'
+            beta_override="$2"
+            ;;
         --calibration)
             [[ -n "$2" ]] || fail 'Calibration requires a file path.'
             calibration="$2"
@@ -108,6 +129,15 @@ for value in "$steps" "$gpus" "$nodes" "$batch_size" "$save_freq"; do
 done
 [[ "$seed" =~ ^(0|[1-9][0-9]*)$ ]] || fail 'The seed must be a nonnegative integer.'
 (( batch_size % (nodes * gpus) == 0 )) || fail 'The number of questions per update must be divisible by the total GPU count.'
+if [[ -n "$beta_override" ]]; then
+    case "$assignment" in
+        B|C|D) beta="$beta_override" ;;
+        *) fail 'Beta applies to assignments B, C and D.' ;;
+    esac
+fi
+if [[ "$grpo" == true && -n "$epsilon$probe_override$calibration$round_reward_means" ]]; then
+    fail 'Crop-credit thresholds, probe count, calibration, and round reward means apply to assignments A through D.'
+fi
 if [[ -n "$calibration" ]]; then
     [[ -z "$epsilon" ]] || fail 'Choose either --epsilon or --calibration.'
     [[ -r "$calibration" ]] || fail "Required input is unreadable: $calibration"
@@ -127,7 +157,19 @@ val_file="$(realpath -- "$val_file")"
 model_path="$(realpath -- "$model_path")"
 image_root="$(realpath -- "$image_root")"
 
-experiment="crop-credit-${assignment}-seed${seed}"
+experiment="$assignment-seed$seed"
+if [[ "$grpo" == false ]]; then
+    experiment="crop-credit-$experiment"
+fi
+default_checkpoint_root="$project_root/experiment"
+if [[ -n "$beta_override" ]]; then
+    experiment+="-beta$beta"
+    default_checkpoint_root+="/beta-$beta"
+fi
+if [[ -n "$probe_override" && "$probe_override" != 3 ]]; then
+    experiment+="-k$probe_override"
+    default_checkpoint_root+="/k-$probe_override"
+fi
 runs_dir="$project_root/logs/crop-credit/training"
 if [[ -n "$run_dir" ]]; then
     run_dir="$(realpath -m -- "$run_dir")"
@@ -138,7 +180,7 @@ else
     run_dir="$(mktemp -d "$runs_dir/$experiment-XXXXXX")"
 fi
 
-checkpoint_dir="${checkpoint_root:-$project_root/experiment}/$assignment/seed${seed}-${nodes}x${gpus}/checkpoints"
+checkpoint_dir="${checkpoint_root:-$default_checkpoint_root}/$assignment/seed${seed}-${nodes}x${gpus}/checkpoints"
 resume_mode=disable
 if [[ "$resume_latest" == true ]]; then
     resume_mode=auto
@@ -153,9 +195,6 @@ hydra_string() {
 # One full-batch PPO minibatch and one epoch give one optimizer update per rollout batch.
 command=(
     python -m verl.trainer.main_ppo
-    algorithm.adv_estimator=countercredit
-    "algorithm.crop_credit.assignment=$assignment" "algorithm.crop_credit.local_loss_weight=$beta"
-    "algorithm.crop_credit.permutation_seed=$seed"
     "data.train_files=[$(hydra_string "$train_file")]" "data.val_files=[$(hydra_string "$val_file")]"
     "data.train_batch_size=$batch_size" data.val_batch_size=64 "+data.seed=$seed" data.shuffle=True
     data.system_prompt=tool_crop data.image_key=images data.answer_key=solution data.tool_call=crop
@@ -179,8 +218,7 @@ command=(
     actor_rollout_ref.actor.ignore_exceed=False actor_rollout_ref.actor.ignore_void=False
     actor_rollout_ref.rollout.name=vllm_multi_turn_tool_call actor_rollout_ref.rollout.mode=sync
     actor_rollout_ref.rollout.n=8 actor_rollout_ref.rollout.val_n=1 actor_rollout_ref.rollout.val_do_sample=False
-    "+actor_rollout_ref.rollout.seed=$seed" "actor_rollout_ref.rollout.crop_credit_probe_seed=$seed"
-    actor_rollout_ref.rollout.crop_credit_probes=3
+    "+actor_rollout_ref.rollout.seed=$seed"
     actor_rollout_ref.rollout.temperature=1.0 actor_rollout_ref.rollout.top_k=-1 actor_rollout_ref.rollout.top_p=1.0
     actor_rollout_ref.rollout.use_raw_image=True actor_rollout_ref.rollout.use_relative_coordinates=True
     actor_rollout_ref.rollout.multi_turn_prompt_type=v2
@@ -203,9 +241,25 @@ command=(
     +trainer.checkpoint_keep_last=1
     "hydra.run.dir=$(hydra_string "$run_dir/hydra")"
 )
+if [[ "$grpo" == true ]]; then
+    # Add the sync setting only here so existing checkpoint recipes still match.
+    command+=(
+        algorithm.adv_estimator=grpo algorithm.norm_adv_by_std_in_grpo=True algorithm.kl_ctrl.kl_coef=0
+        actor_rollout_ref.rollout.crop_credit_probes=0
+        +actor_rollout_ref.rollout.sync_actor_weights_before_rollout=True
+        data.use_tool_reward_weight=0 reward_model.overlong_buffer_len=0
+    )
+else
+    command+=(
+        algorithm.adv_estimator=countercredit
+        "algorithm.crop_credit.assignment=$assignment" "algorithm.crop_credit.local_loss_weight=$beta"
+        "algorithm.crop_credit.permutation_seed=$seed" "actor_rollout_ref.rollout.crop_credit_probe_seed=$seed"
+        "actor_rollout_ref.rollout.crop_credit_probes=${probe_override:-3}"
+    )
+fi
 if [[ -n "$calibration" ]]; then
     command+=("algorithm.crop_credit.calibration_file=$(hydra_string "$calibration")")
-else
+elif [[ "$grpo" == false ]]; then
     command+=("algorithm.crop_credit.epsilon=${epsilon:-0.06}")
     if [[ "$resume_latest" == true ]]; then
         legacy_calibration="$(realpath -m -- "$project_root/logs/crop-credit/dev-20261207-041708/epsilon.json")"
@@ -215,7 +269,7 @@ fi
 if [[ -n "$round_reward_means" ]]; then
     command+=("algorithm.crop_credit.round_reward_means_file=$(hydra_string "$round_reward_means")")
 fi
-if [[ "$resume_latest" == true && -n "$checkpoint_root" ]]; then
+if [[ "$resume_latest" == true && -n "$checkpoint_root$beta_override$probe_override" ]]; then
     command+=(+trainer.require_resume_checkpoint=True)
 fi
 
@@ -229,7 +283,7 @@ if [[ "$dry_run" == true ]]; then
     exit 0
 fi
 
-if [[ "$resume_latest" == true && -n "$checkpoint_root" ]]; then
+if [[ "$resume_latest" == true && -n "$checkpoint_root$beta_override$probe_override" ]]; then
     [[ -s "$checkpoint_dir/latest_checkpointed_iteration.txt" ]] ||
         fail "No checkpoint tracker found at $checkpoint_dir"
 fi

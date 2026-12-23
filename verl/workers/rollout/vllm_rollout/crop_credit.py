@@ -1,4 +1,4 @@
-"""Counterfactual answer probes for four-choice crop rollouts."""
+"""Counterfactual answer probes for multiple-choice crop rollouts."""
 
 import hashlib
 import json
@@ -7,10 +7,16 @@ import random
 
 from verl.utils.reward_score.general_qa_tool_mc import FOUR_CHOICE_LABELS as OPTIONS, four_choice_options
 
-ANSWER_REQUEST = (
-    "Answer the original question now with a single option letter (A, B, C, or D)."
-    "<|im_end|>\n<|im_start|>assistant\n<answer>\n"
-)
+
+def answer_request(options):
+    letters = " or ".join(options) if len(options) == 2 else ", ".join(options[:-1]) + f", or {options[-1]}"
+    return (
+        f"Answer the original question now with a single option letter ({letters})."
+        "<|im_end|>\n<|im_start|>assistant\n<answer>\n"
+    )
+
+
+ANSWER_REQUEST = answer_request(OPTIONS)
 
 
 def correct_option(raw_prompt, ground_truth):
@@ -52,17 +58,19 @@ def rollout_request_seed(seed, step, data_source, trajectory_id, turn):
 
 
 class CropCreditScorer:
-    def __init__(self, tokenizer, engine, sampling_params, batch_size):
+    def __init__(self, tokenizer, engine, sampling_params, batch_size, options=OPTIONS):
+        self.options = options
+        self.answer_request = answer_request(options)
         self.engine = engine
         self.batch_size = batch_size
-        prefix = tokenizer.encode(ANSWER_REQUEST, add_special_tokens=False)
+        prefix = tokenizer.encode(self.answer_request, add_special_tokens=False)
         self.option_ids = []
-        for option in OPTIONS:
-            ids = tokenizer.encode(ANSWER_REQUEST + option, add_special_tokens=False)
+        for option in options:
+            ids = tokenizer.encode(self.answer_request + option, add_special_tokens=False)
             if ids[:-1] != prefix:
                 raise ValueError("Each answer letter must be one token after the crop probe prefix")
             self.option_ids.append(ids[-1])
-        if len(set(self.option_ids)) != len(OPTIONS):
+        if len(set(self.option_ids)) != len(options):
             raise ValueError("The crop probe option letters must have distinct token IDs")
         self.option_params = [sampling_params.clone() for _ in self.option_ids]
         for params, option_id in zip(self.option_params, self.option_ids):
@@ -91,8 +99,8 @@ class CropCreditScorer:
                 values.append(score.logprob)
 
         probabilities = []
-        for start in range(0, len(values), len(OPTIONS)):
-            option_values = values[start:start + len(OPTIONS)]
+        for start in range(0, len(values), len(self.options)):
+            option_values = values[start:start + len(self.options)]
             maximum = max(option_values)
             weights = [math.exp(value - maximum) for value in option_values]
             probabilities.append(weights[gold_index] / sum(weights))

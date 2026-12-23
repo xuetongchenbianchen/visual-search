@@ -308,7 +308,7 @@ def judge_multiple_choice(prompt, predict_str_list, ground_truth):
         "answer text earns Score: 0. Preserve punctuation and symbols that change the meaning of an answer."
     )
     query = QUERY_PROMPT.format(question=prompt, ground_truth=reference, prediction=answer)
-    verdict = client.query(images=[], prompt=query, system_prompt=system_prompt)
+    verdict = client.query(images=[], prompt=query, system_prompt=system_prompt, max_retries=50)
     if verdict not in ("0", "1"):
         raise RuntimeError("Mini-o3 GPT judge did not return a 0 or 1 verdict after retries")
     return float(verdict)

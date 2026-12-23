@@ -4,7 +4,7 @@ set -euo pipefail
 project_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 
 usage() {
-    printf 'Usage: %s {--dry-run-train|--submit-train}[-p10|-p10-spot-4x1] {A|B|C|D} [training options]\n' "$0"
+    printf 'Usage: %s {--dry-run-train|--submit-train}[-p10|-p10-spot-4x1] {A|B|C|D|base-grpo|qwen25vl-grpo} [training options]\n' "$0"
 }
 
 if [[ "${1:-}" == --worker* ]]; then

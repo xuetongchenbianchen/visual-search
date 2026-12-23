@@ -1,4 +1,7 @@
 **/*.pt
+*.pth
+*.safetensors
+pytorch_model*.bin
 **/checkpoints
 **/wget-log
 **/_build/
@@ -12,7 +15,8 @@
 __pycache__/
 *.py[cod]
 *$py.class
-dataset/*
+/dataset/
+/datasets/
 tensorflow/my_graph/*
 .idea/
 # C extensions
@@ -117,6 +121,7 @@ tests/e2e/toy_examples/deepspeed/synchronous/output.txt
 
 # data
 *.parquet
+*.arrow
 images/
 logs/
 
@@ -131,3 +136,6 @@ logs/
 /scripts/watch_acp_crop_credit.py
 /sft_configs/ds_z3_offload.json
 /verl/trainer/config/mini_o3_paper.yaml
+/scripts/templates/
+/docs/crop_credit_dev_results.md
+/docs/visualprobe_train_solution_word_counts.md
