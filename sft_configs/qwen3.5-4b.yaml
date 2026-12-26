@@ -1,0 +1,50 @@
+# Mini-o3 full Coldstart SFT. Run from the project root with LLaMA-Factory 0.9.5.
+model_name_or_path: /data/Mini-o3/model/Qwen3.5-4B
+image_max_pixels: 2000000
+image_min_pixels: 40000
+video_max_pixels: 16384
+
+stage: sft
+do_train: true
+finetuning_type: full
+freeze_vision_tower: true
+freeze_multi_modal_projector: true
+freeze_language_model: false
+flash_attn: fa2
+deepspeed: sft_configs/ds_z3_offload.json
+
+dataset_dir: .cache/minio3/paper/datasets/Mini-o3-Coldstart
+dataset: minio3_coldstart
+template: qwen3_5
+enable_thinking: true
+preserve_thinking: true
+mask_history: false
+train_on_prompt: false
+cutoff_len: 32768
+val_size: 0
+packing: false
+tokenized_path: .cache/minio3/qwen35/coldstart-full
+overwrite_cache: true
+preprocessing_num_workers: 16
+preprocessing_batch_size: 16
+dataloader_num_workers: 0
+
+output_dir: saves/qwen3.5-4b/full/mini-o3-coldstart
+logging_steps: 10
+save_strategy: steps
+save_steps: 10
+save_total_limit: 1
+plot_loss: true
+overwrite_output_dir: false
+save_only_model: false
+report_to: none
+
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 4
+learning_rate: 1.0e-5
+num_train_epochs: 3.0
+lr_scheduler_type: cosine
+warmup_ratio: 0.1
+bf16: true
+ddp_timeout: 180000000
+resume_from_checkpoint: null

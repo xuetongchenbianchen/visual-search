@@ -1,5 +1,3 @@
-import os
-import io
 import math
 import re
 from ast import literal_eval
@@ -53,8 +51,9 @@ def crop_image(image: Image.Image, coordinates: list, image_size_used: list, res
     return image_crop
 
 def prepare_grounding_inputs_multi_turn(json_objects: list, observations, image_size_used_list,
-                                       use_relative_coordinates=False, *, observation_indices=None):
-    """Resolve the crop source, optionally mapping displayed turn numbers to image indices."""
+                                       use_relative_coordinates=False, *, observation_indices=None,
+                                       box_transform=None):
+    """Resolve the source before mapping its model-input box to the source image."""
     assert len(json_objects) == 1
     obj = json_objects[0]
     assert "bbox_2d" in obj, f"There is no 'bbox_2d' in grounding argument: {obj}"
@@ -78,18 +77,25 @@ def prepare_grounding_inputs_multi_turn(json_objects: list, observations, image_
         raise ValueError(f"The source observation \"{source}\" is unavailable.")
     image = observations[observation_id]
 
-    if use_relative_coordinates:
-        w, h = image.size
+    w, h = image.size
+    if box_transform is not None:
+        bbox = box_transform(bbox, image_size_used_list[observation_id], image.size)
+        if bbox is None:
+            raise ValueError("Use normalized xyxy coordinates or integer pixels inside the selected image.")
+    elif use_relative_coordinates:
         bbox = (bbox[0]*w, bbox[1]*h, bbox[2]*w, bbox[3]*h)
     else:
-        w, h = image.size
         w_used, h_used = image_size_used_list[observation_id]
         if w != w_used or h != h_used:
             multiplier_w = w / w_used
             multiplier_h = h / h_used
             bbox = (bbox[0]*multiplier_w, bbox[1]*multiplier_h, bbox[2]*multiplier_w, bbox[3]*multiplier_h)
     bbox = [int(bbox[0]), int(bbox[1]), int(bbox[2]), int(bbox[3])]
-    bbox = [max(bbox[0], 0), max(bbox[1], 0), min(bbox[2], w-1), min(bbox[3], h-1)]
+    if box_transform is None:
+        # Keep the training-time clipping convention for the original crop protocol.
+        bbox = [max(bbox[0], 0), max(bbox[1], 0), min(bbox[2], w-1), min(bbox[3], h-1)]
+    elif not (0 <= bbox[0] < bbox[2] <= w and 0 <= bbox[1] < bbox[3] <= h):
+        raise ValueError(f"The crop is empty or outside the selected image: {bbox}")
 
     assert bbox[0] <= bbox[2] - 1, f"The bounding box is not valid in width: {bbox}"
     assert bbox[1] <= bbox[3] - 1, f"The bounding box is not valid in height: {bbox}"
@@ -101,28 +107,6 @@ def prepare_grounding_inputs_multi_turn(json_objects: list, observations, image_
 
     tool_type = "grounding"
     return tool_type, (image, bbox)
-
-def prepare_grounding_inputs_old(json_objects: list, image_size_original, image_size_used):
-    assert len(json_objects) == 1
-    obj = json_objects[0]
-    assert "bbox_2d" in obj, f"There is no 'bbox_2d' in grounding argument: {obj}"
-    assert isinstance(obj, dict) and isinstance(obj['bbox_2d'], list) and len(obj['bbox_2d']) == 4
-    bbox = obj['bbox_2d']
-
-    w, h = image_size_original
-    w_used, h_used = image_size_used
-    if w != w_used or h != h_used:
-        multiplier_w = w / w_used
-        multiplier_h = h / h_used
-        bbox = (bbox[0]*multiplier_w, bbox[1]*multiplier_h, bbox[2]*multiplier_w, bbox[3]*multiplier_h)
-    bbox = [int(bbox[0]), int(bbox[1]), int(bbox[2]), int(bbox[3])]
-    bbox = [max(bbox[0], 0), max(bbox[1], 0), min(bbox[2], w-1), min(bbox[3], h-1)]
-
-    assert bbox[0] <= bbox[2] - 1, f"The bounding box is not valid in width: {bbox}"
-    assert bbox[1] <= bbox[3] - 1, f"The bounding box is not valid in height: {bbox}"
-    tool_type = "grounding"
-    return tool_type, bbox
-
 
 def get_valid_mask(uids, multi_modal_data, meta_info, reward_tensor, acc_reward_tensor, format_reward_tensor, invalid_uids, exceed_mask=None):
 

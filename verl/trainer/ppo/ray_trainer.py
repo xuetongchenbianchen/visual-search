@@ -687,7 +687,11 @@ class RayPPOTrainer(object):
         assert self.train_dataloader_size >= 1
         print(f'Size of train dataloader: {self.train_dataloader_size}')
 
-        if self.config.data.val_files != 'None':
+        if self.config.data.val_files is None or self.config.data.val_files == 'None':
+            # Validation (including final validation) is guarded by the reward function.
+            self.val_reward_fn = self.val_gpt_reward_fn = None
+            print('Validation disabled: training data only')
+        else:
             self.val_dataset = MultiModalDataset(
                 data_files=self.config.data.val_files,
                 tokenizer=self.tokenizer,

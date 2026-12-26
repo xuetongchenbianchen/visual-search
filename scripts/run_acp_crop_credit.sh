@@ -5,13 +5,14 @@ project_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 
 usage() {
     printf 'Usage: %s {--dry-run-train|--submit-train}[-p10|-p10-spot-4x1] {A|B|C|D|base-grpo|qwen25vl-grpo} [training options]\n' "$0"
+    printf 'For single-node evaluation see scripts/run_bs64.py --help.\n'
 }
 
 if [[ "${1:-}" == --worker* ]]; then
     worker_mode="$1"
     shift
     case "$worker_mode" in
-        --worker-train|--worker-train-multi) ;;
+        --worker-train|--worker-train-multi|--worker-eval) ;;
         *) printf 'Unknown worker mode: %s\n' "$worker_mode" >&2; exit 2 ;;
     esac
     project_root="${1:?Missing project directory}"
@@ -41,7 +42,15 @@ if [[ "${1:-}" == --worker* ]]; then
     python scripts/check_env.py --output "$node_output/environment-check.json" > "$node_output/environment.log" 2>&1
     cd "$output/source"
     export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
-    if [[ "$worker_mode" == --worker-train-multi ]]; then
+    if [[ "$worker_mode" == --worker-eval ]]; then
+        checkpoint="${1:?Expected a step directory or - for frozen weights}"
+        model="${2:?Expected an HF model directory}"
+        shift 2
+        if [[ "$checkpoint" != - ]]; then
+            python -m evaluation.checkpoints.export_checkpoint --checkpoint "$checkpoint" --output "$model"
+        fi
+        python -m evaluation.checkpoints.run_checkpoint_eval "$@" --model "$model"
+    elif [[ "$worker_mode" == --worker-train-multi ]]; then
         MINIO3_TRAIN_PROJECT_ROOT="$project_root" python scripts/run_acp_ray_training.py \
             "$output" "$worker_nodes" "$worker_gpus" "$@"
     else
@@ -56,7 +65,7 @@ cd "$project_root"
 mode="${1:---help}"
 case "$mode" in
     --help|-h) usage; exit 0 ;;
-    --dry-run-train|--submit-train) ;;
+    --dry-run-train|--submit-train|--dry-run-eval|--submit-eval) ;;
     --dry-run-train-p10|--submit-train-p10|--dry-run-train-p10-spot-4x1|--submit-train-p10-spot-4x1)
         MINIO3_SCO_WORKSPACE=p10-intelligent-adaptation-and-optimization-for-domestic-ai
         MINIO3_SCO_CLUSTER=share-cluster
@@ -82,7 +91,10 @@ if [[ ! "$gpus" =~ ^[1-9][0-9]*$ || ! "$worker_nodes" =~ ^[1-9][0-9]*$ ]]; then
     printf 'Training nodes and GPUs per node must be positive integers.\n' >&2
     exit 2
 fi
-if (( worker_nodes > 1 )); then
+if [[ "$mode" == *-eval ]]; then
+    (( worker_nodes == 1 )) || { printf 'Evaluation requires one node.\n' >&2; exit 2; }
+    worker_mode=--worker-eval
+elif (( worker_nodes > 1 )); then
     worker_mode=--worker-train-multi
     set -- "$worker_nodes" "$gpus" "$@"
 else
@@ -121,6 +133,9 @@ git -c safe.directory="$project_root" diff --binary HEAD > "$output/source.patch
     printf '%s\0' scripts/{run_acp_crop_credit.sh,run_crop_credit_training.sh} verl/utils/checkpoint/rotation.py
     if [[ "$worker_mode" == --worker-train-multi ]]; then
         printf '%s\0' scripts/run_acp_ray_training.py
+    elif [[ "$worker_mode" == --worker-eval ]]; then
+        # The workspace keeps the evaluation package outside the git index.
+        find evaluation -type f -name '*.py' -print0
     fi
 } | tar --null -T - -cf - | tar --no-same-owner -xf - -C "$output/source"
 ln -s "$project_root/.cache" "$output/source/.cache"
@@ -156,4 +171,6 @@ fi
 job_id="$(sed -n 's/^job \([^ ]*\) submitted successfully.*/\1/p' "$output/submission.log")"
 [[ -n "$job_id" ]] || { printf 'Check %s/submission.log for the job ID\n' "$output" >&2; exit 1; }
 printf '%s\n' "$job_id" > "$output/job-id.txt"
-printf '%s\n' "$output" > "$project_root/logs/crop-credit/latest-acp-training.txt"
+if [[ "$worker_mode" == --worker-train* ]]; then
+    printf '%s\n' "$output" > "$project_root/logs/crop-credit/latest-acp-training.txt"
+fi
