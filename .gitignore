@@ -128,7 +128,6 @@ logs/
 # Local Mini-o3 reproduction and experiment files
 /results/
 /experiment/
-/saves/qwen3.5-4b/
 /evaluation/
 /expriment.html
 /docs/sco-reproduction.md

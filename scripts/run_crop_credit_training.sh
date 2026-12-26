@@ -17,7 +17,6 @@ Keep the latest complete checkpoint in experiment/<assignment>/seed<seed>-<nodes
                           With --resume-latest, require an existing checkpoint at this root
   --train-file PATH  Training JSON (default dataset/train/train.json)
   --val-file PATH    Validation JSON (default dataset/dev/dev.json)
-  --train-only       Do not read a validation file or run validation, including at the end
   --image-root PATH  Base directory for relative image paths
   --model-path PATH  Local model checkpoint (default depends on the assignment)
   --epsilon N        Crop-credit reward threshold (default 0.06)
@@ -56,8 +55,6 @@ source_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 project_root="${MINIO3_TRAIN_PROJECT_ROOT:-$source_root}"
 train_file="$project_root/dataset/train/train.json"
 val_file="$project_root/dataset/dev/dev.json"
-train_only=false
-explicit_val=false
 image_root="$project_root"
 model_path="$project_root/.cache/minio3/repro/models/Mini-o3-7B-SFT"
 if [[ "$assignment" == qwen25vl-grpo ]]; then
@@ -84,7 +81,6 @@ while (( $# )); do
     case "$option" in
         --help|-h) usage; exit 0 ;;
         --dry-run) dry_run=true; shift; continue ;;
-        --train-only) train_only=true; shift; continue ;;
         --resume-latest) resume_latest=true; shift; continue ;;
     esac
     [[ $# -ge 2 ]] || fail "Missing value for $option"
@@ -96,7 +92,7 @@ while (( $# )); do
         --batch-size) batch_size="$2" ;;
         --save-freq) save_freq="$2" ;;
         --train-file) train_file="$2" ;;
-        --val-file) val_file="$2"; explicit_val=true ;;
+        --val-file) val_file="$2" ;;
         --image-root) image_root="$2" ;;
         --model-path) model_path="$2" ;;
         --epsilon)
@@ -153,16 +149,11 @@ if [[ -n "$round_reward_means" ]]; then
     round_reward_means="$(realpath -- "$round_reward_means")"
 fi
 
-inputs=("$train_file" "$model_path/config.json")
-if [[ "$train_only" == true ]]; then
-    [[ "$explicit_val" == false ]] || fail 'Choose either --train-only or --val-file.'
-else
-    inputs+=("$val_file")
-fi
-for path in "${inputs[@]}"; do
+for path in "$train_file" "$val_file" "$model_path/config.json"; do
     [[ -r "$path" ]] || fail "Required input is unreadable: $path"
 done
 train_file="$(realpath -- "$train_file")"
+val_file="$(realpath -- "$val_file")"
 model_path="$(realpath -- "$model_path")"
 image_root="$(realpath -- "$image_root")"
 
@@ -202,13 +193,9 @@ hydra_string() {
 
 # The trainer checks the stopping condition after incrementing global_steps.
 # One full-batch PPO minibatch and one epoch give one optimizer update per rollout batch.
-val_override=data.val_files=null
-if [[ "$train_only" == false ]]; then
-    val_override="data.val_files=[$(hydra_string "$(realpath -- "$val_file")")]"
-fi
 command=(
     python -m verl.trainer.main_ppo
-    "data.train_files=[$(hydra_string "$train_file")]" "$val_override"
+    "data.train_files=[$(hydra_string "$train_file")]" "data.val_files=[$(hydra_string "$val_file")]"
     "data.train_batch_size=$batch_size" data.val_batch_size=64 "+data.seed=$seed" data.shuffle=True
     data.system_prompt=tool_crop data.image_key=images data.answer_key=solution data.tool_call=crop
     data.return_raw_chat=True data.max_prompt_length=4096 data.max_response_length=2048
@@ -274,7 +261,7 @@ if [[ -n "$calibration" ]]; then
     command+=("algorithm.crop_credit.calibration_file=$(hydra_string "$calibration")")
 elif [[ "$grpo" == false ]]; then
     command+=("algorithm.crop_credit.epsilon=${epsilon:-0.06}")
-    if [[ "$resume_latest" == true && "$train_only" == false ]]; then
+    if [[ "$resume_latest" == true ]]; then
         legacy_calibration="$(realpath -m -- "$project_root/logs/crop-credit/dev-20261207-041708/epsilon.json")"
         command+=("+trainer.legacy_crop_credit_calibration_file=$(hydra_string "$legacy_calibration")")
     fi
